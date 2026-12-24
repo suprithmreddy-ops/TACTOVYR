@@ -1,5 +1,5 @@
 # Runtime dependencies (exact versions; the full resolved set is in requirements.lock)
 duckdb==2.0.1
 fastapi==0.168.1
-uvicorn==0.57.0
+uvicorn==0.58.0
 zstandard==0.26.0
