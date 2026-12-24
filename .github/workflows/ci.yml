@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pytest tests/backend -q --cov=tactovyr --cov-report=term:skip-covered --cov-fail-under=90
+      - run: python -m bandit -q -r backend/tactovyr scripts --severity-level high
+      - run: python -m pip_audit -r backend/requirements.lock
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm audit --audit-level=low
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  api-contract:
+    # The API contract in http/api.http, run with the JetBrains HTTP Client CLI
+    # against the application serving the generated test fixture data.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements.txt
+      - name: Start the API on test data
+        run: |
+          nohup python tests/contract_server.py > contract-server.log 2>&1 &
+          for _ in $(seq 1 90); do
+            curl -sf http://127.0.0.1:8765/api/meta > /dev/null && exit 0
+            sleep 1
+          done
+          cat contract-server.log
+          exit 1
+      - name: JetBrains HTTP Client tests
+        run: |
+          docker run --rm --network host -v "$PWD/http:/workdir" jetbrains/intellij-http-client:latest \
+            --env-file http-client.env.json --env local api.http
+
+  browser:
+    # Every page in a real browser on the generated test data: no script errors, no
+    # sideways scrolling, no serious accessibility problems, and the 3D views working.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: pip install -r backend/requirements.txt
+      - name: Build the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Start the app on test data
+        run: |
+          nohup python tests/contract_server.py > contract-server.log 2>&1 &
+          for _ in $(seq 1 90); do
+            curl -sf http://127.0.0.1:8765/api/meta > /dev/null && exit 0
+            sleep 1
+          done
+          cat contract-server.log
+          exit 1
+      - name: Browser tests
+        working-directory: frontend
+        run: npx playwright test
+
+  qodana:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Qodana Community for Python
+        uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
+        with:
+          pr-mode: false
+          use-caches: false
+          post-pr-comment: false
+          use-annotations: true
+          upload-result: true
+
+  repository:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: No licensed data or databases are tracked
+        run: |
+          if git log --all --name-only --format= | grep -Ei '\.(zst|jsonl|parquet|duckdb|sqlite)$'; then
+            echo "Restricted data found in git history" >&2
+            exit 1
+          fi
+      - name: Gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.2 git /repo --redact --exit-code 1

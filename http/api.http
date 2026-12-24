@@ -1,0 +1,273 @@
+# TACTOVYR API contract tests for the JetBrains HTTP Client.
+#
+# In PyCharm: start the "App server (licensed data)" run configuration, open this
+# file, choose the "local" environment and click "Run All Requests in File".
+# In CI the same file runs with the HTTP Client CLI against generated test data
+# (see .github/workflows/ci.yml and tests/contract_server.py).
+# Requests run top to bottom; earlier ones store the team and finding used later.
+
+### Validation: discovered habits are checked against later matches
+GET {{host}}/api/validation
+
+> {%
+    client.test("validation responds", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(/^[0-9a-f]{12}$/.test(response.body.plan_version), "plan version hash");
+    });
+    client.test("held-out summary is consistent", () => {
+        const s = response.body.heldout_summary;
+        client.assert(s.supported + s.not_consistent + s.insufficient === s.total, "counts add up");
+        client.assert(s.support_rate >= 0 && s.support_rate <= 1, "rate is a proportion");
+        client.assert(response.body.baseline_summary.total > 0, "baseline exists");
+    });
+    client.test("a supported finding exists to scout", () => {
+        const found = response.body.findings.find(f => f.heldout.status === "supported");
+        client.assert(found !== undefined, "no supported finding");
+        client.global.set("team", found.team_id);
+        client.global.set("map", found.map);
+        client.global.set("side", found.side);
+        client.global.set("ability", found.ability);
+        client.global.set("cx", String(found.cell[0]));
+        client.global.set("cy", String(found.cell[1]));
+    });
+%}
+
+### Dataset summary and security headers
+GET {{host}}/api/meta
+
+> {%
+    client.test("meta lists teams and periods", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.teams.length > 0, "teams");
+        client.assert(response.body.splits.map(s => s.split).join() === "discovery,tuning,heldout", "periods in order");
+        client.assert(response.body.counts.rounds > 0, "rounds");
+    });
+    client.test("security headers are set", () => {
+        const csp = response.headers.valueOf("Content-Security-Policy") || "";
+        client.assert(csp.includes("default-src 'self'") && csp.includes("frame-ancestors 'none'"), "CSP");
+        client.assert(response.headers.valueOf("X-Frame-Options") === "DENY", "frame options");
+        client.assert(response.headers.valueOf("X-Content-Type-Options") === "nosniff", "nosniff");
+        client.assert(response.headers.valueOf("Referrer-Policy") === "no-referrer", "referrer policy");
+        client.assert(response.headers.valueOf("Cache-Control") === "no-store", "API responses are not cached");
+    });
+%}
+
+### Tactical Map: every cast and duel of the team on one map
+GET {{host}}/api/tactical?team_id={{team}}&map={{map}}
+
+> {%
+    client.test("tactical map payload", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        const b = response.body;
+        client.assert(b.rounds.length === b.coverage.rounds, "coverage matches rounds");
+        client.assert(b.cast_columns.join() === "round,player,ability,t_ms,x,y,grid_position,low_rate", "cast columns");
+        client.assert(b.casts.every(c => c[0] >= 0 && c[0] < b.rounds.length), "casts point at rounds");
+        client.assert(b.rounds.every(r => ["pistol", "eco", "half", "full"].includes(r.buy)), "buy types");
+        client.assert(b.pattern_window.length === 2, "pattern window");
+    });
+%}
+
+### Tactical Map restricted to the earliest period
+GET {{host}}/api/tactical?team_id={{team}}&map={{map}}&splits=discovery
+
+> {%
+    client.test("split filter keeps only discovery rounds", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.rounds.every(r => r.split === "discovery"), "only discovery");
+    });
+%}
+
+### Operator Profiler
+GET {{host}}/api/operator?team_id={{team}}
+
+> {%
+    client.test("operator profile", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.team_id === client.global.get("team"), "team");
+        client.assert(Array.isArray(response.body.by_buy) && Array.isArray(response.body.players), "breakdowns");
+    });
+%}
+
+### Counter-Strategy Lab: situations for this opponent
+GET {{host}}/api/counter/catalog?team_id={{team}}
+
+> {%
+    client.test("counter catalog", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.situations.some(s => s.kind === "pattern"), "pattern situations listed");
+    });
+%}
+
+### Counter-Strategy Lab: responses to the supported habit
+GET {{host}}/api/counter?kind=pattern&opponent_side={{side}}&map={{map}}&ability={{ability}}&cx={{cx}}&cy={{cy}}&team_id={{team}}
+
+> {%
+    client.test("counter responses compare earlier and later matches", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.situation.kind === "pattern", "pattern situation");
+        client.assert(response.body.context.discovery !== undefined && response.body.context.heldout !== undefined, "both periods");
+        client.assert(response.body.opponent.rounds_with <= response.body.opponent.rounds, "opponent frequency");
+    });
+%}
+
+### Coach Brief
+GET {{host}}/api/brief?team_id={{team}}&map={{map}}
+
+> {%
+    client.test("brief is assembled from the analyses", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        const b = response.body;
+        client.assert(b.map === client.global.get("map") && b.self_scout === false, "scope");
+        client.assert(Array.isArray(b.priorities) && Array.isArray(b.evidence) && Array.isArray(b.limitations), "sections");
+    });
+%}
+
+### Round Replay: rounds of the team on the map, with the habit marked
+GET {{host}}/api/rounds?team_id={{team}}&map={{map}}&side={{side}}&ability={{ability}}&cx={{cx}}&cy={{cy}}
+
+> {%
+    client.test("round list marks the habit rounds", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        const rounds = response.body.rounds;
+        const habit = rounds.filter(r => r.habit);
+        client.assert(habit.length > 0, "habit rounds");
+        client.assert(habit.every(r => r.side === client.global.get("side")), "habit rounds are on the habit's side");
+        client.assert(rounds.every(r => r.has_track), "every round can be replayed");
+        client.global.set("game", habit[0].game_id);
+        client.global.set("round", String(habit[0].round_no));
+    });
+%}
+
+### Round Replay: one round with movement, casts and kills
+GET {{host}}/api/round?game_id={{game}}&round_no={{round}}
+
+> {%
+    client.test("replay payload", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        const b = response.body;
+        client.assert(b.players.length === 10, "ten players");
+        client.assert(b.track.frames.length > 0, "movement frames");
+        client.assert(b.track.frames.every(f => f.length === 1 + 3 * b.track.players.length), "frame layout");
+        client.assert(b.casts.some(c => c.ability === client.global.get("ability")), "the habit's cast is in the round");
+        client.assert(b.geometry.footprint.length > 0, "map outline");
+    });
+%}
+
+### Opening duels: who takes the first fight and how often they win it
+GET {{host}}/api/openings?team_id={{team}}
+
+> {%
+    client.test("openings add up", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        const t = response.body.team;
+        client.assert(t.rounds === t.openings_won + t.openings_lost, "won plus lost is every round");
+        const duels = response.body.players.reduce((n, p) => n + p.duels, 0);
+        client.assert(duels === t.rounds, "every duel credited to one player");
+        client.assert(Array.isArray(response.body.takeaway), "takeaway sentences");
+    });
+%}
+
+### Economy: buys by situation, checked prediction
+GET {{host}}/api/economy?team_id={{team}}
+
+> {%
+    client.test("economy payload", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.situations.length === 5, "five situations");
+        const v = response.body.prediction.verdict;
+        client.assert(["better", "same", "worse", "untested", "too_few"].includes(v), "verdict " + v);
+    });
+%}
+
+### Rejected: economy for an unknown team
+GET {{host}}/api/economy?team_id=424242
+
+> {%
+    client.test("unknown team", () => {
+        client.assert(response.status === 404, "status " + response.status);
+    });
+%}
+
+### Positioning: every player's position through the round, on one map
+GET {{host}}/api/positions?team_id={{team}}&map={{map}}
+
+> {%
+    client.test("positions payload", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        const b = response.body;
+        client.assert(b.rounds.length > 0 && b.samples.length > 0, "rounds and samples");
+        client.assert(b.samples.every(s => s[3].length === 2 * b.steps), "one position pair per time step");
+        client.assert(b.samples.every(s => s[1] < b.players.length && s[0] < b.rounds.length), "indexes");
+    });
+%}
+
+### Rejected: unknown round
+GET {{host}}/api/round?game_id=no-such-game&round_no=3
+
+> {%
+    client.test("unknown round is a 404", () => {
+        client.assert(response.status === 404, "status " + response.status);
+        client.assert(response.body.error === "unknown round", "message");
+    });
+%}
+
+### Rejected: malformed team id
+GET {{host}}/api/tactical?team_id=abc&map={{map}}
+
+> {%
+    client.test("malformed input is rejected with the field name only", () => {
+        client.assert(response.status === 422, "status " + response.status);
+        client.assert(response.body.error === "invalid request", "generic error");
+        client.assert(response.body.fields.join() === "team_id", "names the field");
+    });
+%}
+
+### Rejected: unknown team
+GET {{host}}/api/brief?team_id=999999999
+
+> {%
+    client.test("unknown team is a 404", () => {
+        client.assert(response.status === 404, "status " + response.status);
+        client.assert(response.body.error === "unknown team", "message");
+    });
+%}
+
+### Rejected: date range in the wrong order
+GET {{host}}/api/operator?team_id={{team}}&date_from=2030-12-31&date_to=2030-01-01
+
+> {%
+    client.test("reversed date range is a 400", () => {
+        client.assert(response.status === 400, "status " + response.status);
+    });
+%}
+
+### Rejected: writes are not accepted
+POST {{host}}/api/meta
+Content-Type: application/json
+
+{}
+
+> {%
+    client.test("only GET is allowed", () => {
+        client.assert(response.status === 405, "status " + response.status);
+    });
+%}
+
+### Rejected: request for another host name (DNS rebinding)
+GET {{host}}/api/meta
+Host: tactovyr.example.com
+
+> {%
+    client.test("foreign Host header is refused", () => {
+        client.assert(response.status === 400, "status " + response.status);
+    });
+%}
+
+### Rejected: unknown API path
+GET {{host}}/api/does-not-exist
+
+> {%
+    client.test("unknown API path is a 404", () => {
+        client.assert(response.status === 404, "status " + response.status);
+    });
+%}

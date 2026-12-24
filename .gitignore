@@ -1,0 +1,39 @@
+# Licensed match data and anything derived from it must never be committed.
+grid-data/
+*.zst
+*.jsonl
+*.jsonl.gz
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.sqlite
+var/
+
+# Local environments, secrets and caches
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# IDE files that hold personal settings
+.vscode/
+*.log
+# PyCharm project state, including saved HTTP Client responses; shared run configurations live in .run/
+.idea/
+*.tsbuildinfo
+.coverage
+.coverage.*
+htmlcov/
+
+# Browser test output
+frontend/test-results/
+frontend/playwright-report/

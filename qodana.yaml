@@ -1,0 +1,17 @@
+# Static analysis with Qodana Community for Python, the PyCharm inspection engine
+# run outside the IDE. It needs no licence or token. CI fails on any problem.
+version: "1.0"
+image: jetbrains/qodana-python-community:2026.3
+profile:
+  name: qodana.recommended
+# Dependencies go into a project virtual environment, which the analysis uses as
+# its interpreter, so third-party imports resolve.
+bootstrap: python3 -m venv .venv && .venv/bin/pip install --quiet -r backend/requirements-dev.txt -r backend/requirements.lock
+failThreshold: 0
+exclude:
+  - name: All
+    paths:
+      - frontend
+      - docs
+      - var
+      - .venv
